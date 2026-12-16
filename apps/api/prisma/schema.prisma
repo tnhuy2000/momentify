@@ -1,0 +1,374 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum UserRole {
+  CUSTOMER
+  ADMIN
+  SUPER_ADMIN
+  CONTENT_MANAGER
+  ORDER_MANAGER
+  SUPPORT
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  BLOCKED
+}
+
+enum ThemeStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum ProjectStatus {
+  DRAFT
+  PUBLISHED
+  UNPUBLISHED
+  EXPIRED
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  CANCELLED
+  REFUNDED
+  FAILED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum GuestRsvpStatus {
+  PENDING
+  ATTENDING
+  NOT_ATTENDING
+  MAYBE
+}
+
+enum OrderItemType {
+  THEME
+  FEATURE
+  EXTENSION
+}
+
+// ==========================================
+// USER
+// ==========================================
+
+model User {
+  id           String     @id @default(cuid())
+  email        String     @unique
+  passwordHash String
+  fullName     String?
+  phone        String?
+  avatarUrl    String?
+  role         UserRole   @default(CUSTOMER)
+  status       UserStatus @default(ACTIVE)
+
+  projects    Project[]
+  orders      Order[]
+  mediaAssets MediaAsset[]
+  auditLogs   AuditLog[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([role])
+  @@index([status])
+  @@map("users")
+}
+
+// ==========================================
+// CATEGORY
+// ==========================================
+
+model Category {
+  id          String  @id @default(cuid())
+  name        String
+  slug        String  @unique
+  description String?
+  coverImage  String?
+  sortOrder   Int     @default(0)
+  isActive    Boolean @default(true)
+
+  themes Theme[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([isActive, sortOrder])
+  @@map("categories")
+}
+
+// ==========================================
+// THEME
+// ==========================================
+
+model Theme {
+  id           String      @id @default(cuid())
+  name         String
+  slug         String      @unique
+  description  String?
+  thumbnailUrl String?
+  status       ThemeStatus @default(DRAFT)
+  price        Int         @default(0)
+  currency     String      @default("VND")
+
+  categoryId String
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+
+  versions ThemeVersion[]
+  projects Project[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([categoryId, status])
+  @@index([status, createdAt])
+  @@map("themes")
+}
+
+// ==========================================
+// THEME VERSION
+// ==========================================
+
+model ThemeVersion {
+  id            String  @id @default(cuid())
+  themeId       String
+  version       Int
+  schemaVersion String  @default("1.0")
+  config        Json
+  isPublished   Boolean @default(false)
+
+  theme    Theme     @relation(fields: [themeId], references: [id], onDelete: Restrict)
+  projects Project[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([themeId, version])
+  @@index([themeId, isPublished])
+  @@map("theme_versions")
+}
+
+// ==========================================
+// PROJECT / INVITATION
+// ==========================================
+
+model Project {
+  id    String  @id @default(cuid())
+  title String
+  slug  String? @unique
+
+  status ProjectStatus @default(DRAFT)
+
+  // Dữ liệu nội dung người dùng nhập
+  data Json
+
+  // Thời hạn sử dụng thiệp
+  publishedAt DateTime?
+  expiresAt   DateTime?
+
+  userId         String
+  themeId        String
+  themeVersionId String
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  theme        Theme        @relation(fields: [themeId], references: [id], onDelete: Restrict)
+  themeVersion ThemeVersion @relation(fields: [themeVersionId], references: [id], onDelete: Restrict)
+
+  guests     Guest[]
+  orderItems OrderItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([themeId])
+  @@index([status, expiresAt])
+  @@map("projects")
+}
+
+// ==========================================
+// MEDIA ASSET
+// ==========================================
+
+model MediaAsset {
+  id         String @id @default(cuid())
+  fileName   String
+  storageKey String @unique
+  publicUrl  String
+  mimeType   String
+  sizeBytes  BigInt
+
+  width  Int?
+  height Int?
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@map("media_assets")
+}
+
+// ==========================================
+// GUEST
+// ==========================================
+
+model Guest {
+  id        String @id @default(cuid())
+  projectId String
+
+  name  String
+  email String?
+  phone String?
+
+  rsvpStatus     GuestRsvpStatus @default(PENDING)
+  numberOfGuests Int             @default(1)
+  message        String?
+  respondedAt    DateTime?
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([projectId, rsvpStatus])
+  @@map("guests")
+}
+
+// ==========================================
+// ORDER
+// ==========================================
+
+model Order {
+  id          String @id @default(cuid())
+  orderNumber String @unique
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  status OrderStatus @default(PENDING)
+
+  subtotal Int
+  discount Int @default(0)
+  total    Int
+
+  currency String @default("VND")
+
+  items    OrderItem[]
+  payments Payment[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@map("orders")
+}
+
+// ==========================================
+// ORDER ITEM
+// ==========================================
+
+model OrderItem {
+  id String @id @default(cuid())
+
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  projectId String?
+  project   Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  type       OrderItemType
+  itemName   String
+  quantity   Int           @default(1)
+  unitPrice  Int
+  totalPrice Int
+
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+  @@index([projectId])
+  @@map("order_items")
+}
+
+// ==========================================
+// PAYMENT
+// ==========================================
+
+model Payment {
+  id String @id @default(cuid())
+
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  provider      String
+  transactionId String? @unique
+
+  amount      Int
+  currency    String        @default("VND")
+  status      PaymentStatus @default(PENDING)
+  paidAt      DateTime?
+  rawResponse Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([orderId, status])
+  @@map("payments")
+}
+
+// ==========================================
+// SITE SETTINGS
+// ==========================================
+
+model SiteSetting {
+  id    String @id @default(cuid())
+  key   String @unique
+  value Json
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("site_settings")
+}
+
+// ==========================================
+// AUDIT LOG
+// ==========================================
+
+model AuditLog {
+  id String @id @default(cuid())
+
+  actorUserId String?
+  actor       User?   @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  action   String
+  entity   String
+  entityId String?
+  metadata Json?
+
+  createdAt DateTime @default(now())
+
+  @@index([actorUserId, createdAt])
+  @@index([entity, entityId])
+  @@map("audit_logs")
+}

@@ -1,0 +1,22 @@
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: momentify-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: momentify
+      POSTGRES_PASSWORD: momentify_dev_password
+      POSTGRES_DB: momentify
+    ports:
+      - "5432:5432"
+    volumes:
+      - momentify_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U momentify -d momentify"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  momentify_postgres_data:
