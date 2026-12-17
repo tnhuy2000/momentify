@@ -1,0 +1,49 @@
+// Merge this into your existing apps/api/prisma/schema.prisma.
+// Do not replace the entire schema. Stop if media_assets already contains rows;
+// backfill legacy bucket/status explicitly before applying the migration.
+enum MediaBucket {
+  PRIVATE
+  PUBLIC
+}
+
+enum MediaType {
+  IMAGE
+  AUDIO
+  VIDEO
+}
+
+enum MediaStatus {
+  PENDING
+  UPLOADED
+  PROCESSING
+  READY
+  FAILED
+  DELETING
+}
+
+model MediaAsset {
+  id                String      @id @default(cuid())
+  fileName          String
+  originalName      String?
+  storageKey        String      @unique
+  storageProvider   String      @default("s3")
+  bucket            MediaBucket @default(PRIVATE)
+  type              MediaType   @default(IMAGE)
+  status            MediaStatus @default(PENDING)
+  publicUrl         String?
+  mimeType          String
+  sizeBytes         BigInt
+  originalSizeBytes BigInt?
+  width             Int?
+  height            Int?
+
+  userId String
+  user   User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([status, updatedAt])
+  @@map("media_assets")
+}

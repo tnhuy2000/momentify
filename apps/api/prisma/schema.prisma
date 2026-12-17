@@ -231,24 +231,57 @@ model Project {
 // ==========================================
 // MEDIA ASSET
 // ==========================================
+enum MediaBucket {
+  PRIVATE
+  PUBLIC
+}
+
+enum MediaType {
+  IMAGE
+  AUDIO
+  VIDEO
+}
+
+enum MediaStatus {
+  PENDING
+  UPLOADED
+  PROCESSING
+  READY
+  FAILED
+  DELETING
+}
 
 model MediaAsset {
-  id         String @id @default(cuid())
-  fileName   String
-  storageKey String @unique
-  publicUrl  String
-  mimeType   String
-  sizeBytes  BigInt
+  id String @id @default(cuid())
+
+  fileName     String
+  originalName String?
+
+  storageKey      String @unique
+  storageProvider String @default("s3")
+
+  bucket MediaBucket @default(PRIVATE)
+  type   MediaType   @default(IMAGE)
+  status MediaStatus @default(PENDING)
+
+  publicUrl String?
+
+  mimeType          String
+  sizeBytes         BigInt
+  originalSizeBytes BigInt?
 
   width  Int?
   height Int?
 
   userId String
-  user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
 
   createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([userId, createdAt])
+  @@index([status, updatedAt])
   @@map("media_assets")
 }
 
