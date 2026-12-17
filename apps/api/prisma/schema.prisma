@@ -86,6 +86,8 @@ model User {
   mediaAssets MediaAsset[]
   auditLogs   AuditLog[]
 
+  refreshTokens RefreshToken[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -98,21 +100,28 @@ model User {
 // CATEGORY
 // ==========================================
 
+enum CategoryStatus {
+  ACTIVE
+  INACTIVE
+}
+
 model Category {
-  id          String  @id @default(cuid())
+  id          String         @id @default(cuid())
   name        String
-  slug        String  @unique
+  slug        String         @unique
   description String?
-  coverImage  String?
-  sortOrder   Int     @default(0)
-  isActive    Boolean @default(true)
+  thumbnail   String?
+  status      CategoryStatus @default(ACTIVE)
+  sortOrder   Int            @default(0)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
 
   themes Theme[]
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@index([isActive, sortOrder])
+  @@index([status, sortOrder])
+  @@index([deletedAt])
   @@map("categories")
 }
 
@@ -121,23 +130,30 @@ model Category {
 // ==========================================
 
 model Theme {
-  id           String      @id @default(cuid())
-  name         String
-  slug         String      @unique
-  description  String?
-  thumbnailUrl String?
-  status       ThemeStatus @default(DRAFT)
-  price        Int         @default(0)
-  currency     String      @default("VND")
-
+  id         String   @id @default(cuid())
   categoryId String
-  category   Category @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  category   Category @relation(fields: [categoryId], references: [id])
 
-  versions ThemeVersion[]
-  projects Project[]
+  name        String
+  slug        String  @unique
+  description String?
+  thumbnail   String?
+  previewUrl  String?
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  price          Decimal  @default(0) @db.Decimal(12, 2)
+  compareAtPrice Decimal? @db.Decimal(12, 2)
+
+  status           ThemeStatus @default(DRAFT)
+  currentVersionId String?
+
+  currentVersion ThemeVersion? @relation("CurrentThemeVersion", fields: [currentVersionId], references: [id], onDelete: SetNull)
+
+  versions ThemeVersion[] @relation("ThemeVersions")
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  projects  Project[]
 
   @@index([categoryId, status])
   @@index([status, createdAt])
@@ -149,20 +165,28 @@ model Theme {
 // ==========================================
 
 model ThemeVersion {
-  id            String  @id @default(cuid())
-  themeId       String
-  version       Int
-  schemaVersion String  @default("1.0")
-  config        Json
-  isPublished   Boolean @default(false)
+  id      String @id @default(cuid())
+  themeId String
+  theme   Theme  @relation("ThemeVersions", fields: [themeId], references: [id], onDelete: Cascade)
 
-  theme    Theme     @relation(fields: [themeId], references: [id], onDelete: Restrict)
-  projects Project[]
+  version     Int
+  name        String?
+  description String?
+  thumbnail   String?
+
+  // Cấu hình giao diện, section và nội dung mặc định.
+  schema Json
+  styles Json?
+
+  isPublished Boolean @default(false)
 
   createdAt DateTime @default(now())
 
+  currentFor Theme[]   @relation("CurrentThemeVersion")
+  projects   Project[]
+
   @@unique([themeId, version])
-  @@index([themeId, isPublished])
+  @@index([themeId, createdAt])
   @@map("theme_versions")
 }
 
@@ -171,36 +195,36 @@ model ThemeVersion {
 // ==========================================
 
 model Project {
-  id    String  @id @default(cuid())
-  title String
-  slug  String? @unique
+  id String @id @default(cuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  themeId String
+  theme   Theme  @relation(fields: [themeId], references: [id])
+
+  themeVersionId String
+  themeVersion   ThemeVersion @relation(fields: [themeVersionId], references: [id])
+
+  name String
+  slug String? @unique
 
   status ProjectStatus @default(DRAFT)
 
-  // Dữ liệu nội dung người dùng nhập
   data Json
 
-  // Thời hạn sử dụng thiệp
   publishedAt DateTime?
   expiresAt   DateTime?
 
-  userId         String
-  themeId        String
-  themeVersionId String
-
-  user         User         @relation(fields: [userId], references: [id], onDelete: Restrict)
-  theme        Theme        @relation(fields: [themeId], references: [id], onDelete: Restrict)
-  themeVersion ThemeVersion @relation(fields: [themeVersionId], references: [id], onDelete: Restrict)
-
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
   guests     Guest[]
   orderItems OrderItem[]
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@index([userId, createdAt])
+  @@index([userId, status])
   @@index([themeId])
-  @@index([status, expiresAt])
+  @@index([themeVersionId])
+  @@index([status, publishedAt])
   @@map("projects")
 }
 
@@ -371,4 +395,18 @@ model AuditLog {
   @@index([actorUserId, createdAt])
   @@index([entity, entityId])
   @@map("audit_logs")
+}
+
+model RefreshToken {
+  id        String @id @default(cuid())
+  tokenHash String @unique
+  userId    String
+  user      User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, expiresAt])
+  @@map("refresh_tokens")
 }
