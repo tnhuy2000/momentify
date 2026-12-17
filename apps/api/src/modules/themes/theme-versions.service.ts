@@ -5,7 +5,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 
-import { Prisma } from '@prisma/client';
+import { Prisma, ThemeStatus } from '@prisma/client';
 
 import { PrismaService } from '../../database/prisma.service';
 
@@ -232,7 +232,7 @@ export class ThemeVersionsService {
     try {
       return await this.prisma.$transaction(
         async (tx) => {
-          await this.findExistingTheme(themeId, tx);
+          await this.validateWritableTheme(themeId, tx);
 
           const latestVersion = await tx.themeVersion.findFirst({
             where: {
@@ -417,7 +417,10 @@ export class ThemeVersionsService {
     try {
       return await this.prisma.$transaction(
         async (tx) => {
-          await this.findExistingTheme(themeId, tx);
+          const existing = await this.validateWritableTheme(themeId, tx);
+          if (existing.status === ThemeStatus.ARCHIVED) {
+            throw new ConflictException('Không thể cập nhật theme đã lưu trữ');
+          }
 
           const version = await this.findExistingVersion(
             themeId,
@@ -481,7 +484,7 @@ export class ThemeVersionsService {
     try {
       return await this.prisma.$transaction(
         async (tx) => {
-          await this.findExistingTheme(themeId, tx);
+          await this.validateWritableTheme(themeId, tx);
 
           const version = await this.findExistingVersion(
             themeId,
@@ -529,6 +532,20 @@ export class ThemeVersionsService {
     } catch (error) {
       this.handlePrismaError(error);
     }
+  }
+  private async validateWritableTheme(
+    themeId: string,
+    db: Prisma.TransactionClient,
+  ) {
+    const theme = await this.findExistingTheme(themeId, db);
+
+    if (theme.status === ThemeStatus.ARCHIVED) {
+      throw new ConflictException(
+        'Không thể thay đổi phiên bản của theme đã lưu trữ',
+      );
+    }
+
+    return theme;
   }
 
   // ============================================================
