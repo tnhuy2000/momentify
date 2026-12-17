@@ -1,5 +1,7 @@
 import { Controller, Get, Param, Query } from '@nestjs/common';
 
+import { Throttle } from '@nestjs/throttler';
+
 import { PublicThemesService } from './public-themes.service';
 
 import { QueryThemesDto } from './dto/query-theme.dto';
@@ -8,29 +10,35 @@ import { QueryThemesDto } from './dto/query-theme.dto';
 export class PublicThemesController {
   constructor(private readonly publicThemesService: PublicThemesService) {}
 
-  // ============================================================
-  // GET PUBLIC THEMES
-  // ============================================================
-
   @Get()
+  @Throttle({
+    default: {
+      limit: 60,
+      ttl: 60000,
+    },
+  })
   findAll(@Query() query: QueryThemesDto) {
     return this.publicThemesService.findAll(query);
   }
 
-  // ============================================================
-  // GET PUBLIC THEME PREVIEW
-  // ============================================================
-
   @Get(':slug/preview')
+  @Throttle({
+    default: {
+      limit: 60,
+      ttl: 60000,
+    },
+  })
   getPreview(@Param('slug') slug: string) {
     return this.publicThemesService.getPreviewBySlug(slug);
   }
 
-  // ============================================================
-  // GET PUBLIC THEME DETAIL
-  // ============================================================
-
   @Get(':slug')
+  @Throttle({
+    default: {
+      limit: 120,
+      ttl: 60000,
+    },
+  })
   findOne(@Param('slug') slug: string) {
     return this.publicThemesService.findOneBySlug(slug);
   }

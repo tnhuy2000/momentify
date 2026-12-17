@@ -10,6 +10,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 
 import { ConfigService } from '@nestjs/config';
 import { Request } from 'express';
@@ -68,6 +69,9 @@ export class AuthController {
     );
   }
 
+@Throttle({
+  default: { limit: 5, ttl: 60000 },
+})
   @Post('register')
   async register(
     @Body() dto: RegisterDto,
@@ -82,6 +86,9 @@ export class AuthController {
     return safeResult;
   }
 
+  @Throttle({
+  default: { limit: 10, ttl: 60000 },
+})
   @Post('login')
   @HttpCode(HttpStatus.OK)
   async login(
@@ -97,6 +104,9 @@ export class AuthController {
     return safeResult;
   }
 
+  @Throttle({
+  default: { limit: 30, ttl: 60000 },
+})
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
   async refresh(

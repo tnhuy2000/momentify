@@ -1,3 +1,5 @@
+import { Transform } from 'class-transformer';
+
 import {
   IsString,
   IsNotEmpty,
@@ -8,10 +10,9 @@ import {
   Max,
   MinLength,
   MaxLength,
-  Matches,
 } from 'class-validator';
 
-import { Transform } from 'class-transformer';
+import { IsValidSlug } from '../../../common/decorators/is-valid-slug.decorator';
 
 export class CreateThemeDto {
   @IsString()
@@ -25,12 +26,7 @@ export class CreateThemeDto {
   name!: string;
 
   @IsOptional()
-  @IsString()
-  @MinLength(2)
-  @MaxLength(150)
-  @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, {
-    message: 'Slug không hợp lệ',
-  })
+  @IsValidSlug()
   slug?: string;
 
   @IsOptional()
@@ -39,12 +35,18 @@ export class CreateThemeDto {
   description?: string;
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+  @IsUrl({
+    protocols: ['http', 'https'],
+    require_protocol: true,
+  })
   @MaxLength(2048)
   thumbnail?: string;
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+  @IsUrl({
+    protocols: ['http', 'https'],
+    require_protocol: true,
+  })
   @MaxLength(2048)
   previewUrl?: string;
 

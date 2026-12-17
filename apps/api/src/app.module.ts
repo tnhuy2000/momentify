@@ -1,6 +1,8 @@
-
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
+
+import { APP_GUARD } from '@nestjs/core';
 
 import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './health/health.module';
@@ -10,6 +12,7 @@ import { AuthorizationModule } from './common/authorization/authorization.module
 import { CategoriesModule } from './modules/categories/categories.module';
 import { ProjectsModule } from './modules/projects/projects.module';
 import { ThemesModule } from './modules/themes/themes.module';
+import { PublicInvitationsModule } from './modules/public-invitations/public-invitations.module';
 
 @Module({
   imports: [
@@ -17,7 +20,13 @@ import { ThemesModule } from './modules/themes/themes.module';
       isGlobal: true,
       envFilePath: '.env',
     }),
-
+    ThrottlerModule.forRoot([
+      {
+        name: 'default',
+        ttl: 60000,
+        limit: 120,
+      },
+    ]),
     DatabaseModule,
     HealthModule,
     AuthModule,
@@ -25,7 +34,14 @@ import { ThemesModule } from './modules/themes/themes.module';
     AuthorizationModule,
     CategoriesModule,
     ProjectsModule,
-    ThemesModule
+    ThemesModule,
+    PublicInvitationsModule,
+  ],
+  providers: [
+    {
+      provide: APP_GUARD,
+      useClass: ThrottlerGuard,
+    },
   ],
 })
 export class AppModule {}

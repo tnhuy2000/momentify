@@ -1,176 +1,296 @@
 import {
-  Injectable,
-  NotFoundException,
   BadRequestException,
   ConflictException,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
-
 import {
+  CategoryStatus,
   Prisma,
   ProjectStatus,
   ThemeStatus,
-  CategoryStatus,
 } from '@prisma/client';
 
+import { handlePrismaError } from '../../common/utils/prisma-error.util';
 import { PrismaService } from '../../database/prisma.service';
-
+import {
+  validateThemeSchema,
+  validateThemeStyles,
+} from '../themes/utils/theme-schema.util';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 import { QueryProjectsDto } from './dto/query-projects.dto';
+import {
+  projectDetailSelect,
+  projectListSelect,
+} from './constants/project-select.constant';
+import type { ProjectDetail } from './constants/project-select.constant';
+import {
+  getDefaultProjectData,
+  validateProjectData,
+} from './utils/project-data.util';
 
 import {
-  projectListSelect,
-  projectDetailSelect,
-} from './constants/project-select.constant';
+  activeWindowFilter,
+  effectiveProjectStatus,
+  effectiveStatusFilter,
+  withEffectiveProjectStatus,
+} from './utils/project-expiration.util';
+
+const EDITABLE_STATUSES: ProjectStatus[] = [
+  ProjectStatus.DRAFT,
+  ProjectStatus.UNPUBLISHED,
+];
 
 @Injectable()
 export class ProjectsService {
   constructor(private readonly prisma: PrismaService) {}
-  private async findOwnedProject(userId: string, projectId: string) {
-    const project = await this.prisma.project.findFirst({
-      where: {
-        id: projectId,
-        userId,
-      },
-      select: projectDetailSelect,
-    });
 
-    if (!project) {
-      throw new NotFoundException('Không tìm thấy dự án');
+  private assertOwner(userId: string): void {
+    // Never issue an owner-filtered Prisma query with undefined userId.
+    if (typeof userId !== 'string' || !userId.trim()) {
+      throw new UnauthorizedException('Bạn chưa đăng nhập');
     }
-
-    return project;
   }
-  private getDefaultProjectData(
-    schema: Prisma.JsonValue,
-  ): Prisma.InputJsonObject {
-    if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
-      return {};
-    }
 
-    const defaultData = schema.defaultData;
-
-    if (defaultData === undefined) {
-      return {};
-    }
-
+  private assertId(value: string, label: string): void {
     if (
-      !defaultData ||
-      typeof defaultData !== 'object' ||
-      Array.isArray(defaultData)
+      typeof value !== 'string' ||
+      !value.trim() ||
+      value !== value.trim() ||
+      value.length > 128 ||
+      value.includes('\u0000')
+    ) {
+      throw new BadRequestException(`${label} không hợp lệ`);
+    }
+  }
+
+  /** Defense in depth: the HTTP ValidationPipe also rejects unknown fields. */
+  private assertAllowedFields(
+    value: unknown,
+    allowed: readonly string[],
+  ): void {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      throw new BadRequestException('Dữ liệu yêu cầu không hợp lệ');
+    }
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key !== 'string' || !allowed.includes(key)) {
+        throw new BadRequestException('Yêu cầu chứa trường không được phép');
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!descriptor || !('value' in descriptor) || !descriptor.enumerable) {
+        throw new BadRequestException('Dữ liệu yêu cầu không hợp lệ');
+      }
+    }
+  }
+
+  private normalizeName(name: unknown): string {
+    if (typeof name !== 'string') {
+      throw new BadRequestException('Tên thiệp không hợp lệ');
+    }
+    const normalized = name.trim();
+    if (
+      normalized.length < 2 ||
+      normalized.length > 150 ||
+      normalized.includes('\u0000')
     ) {
       throw new BadRequestException(
-        'Cấu hình nội dung mặc định của theme không hợp lệ',
+        'Tên thiệp phải có từ 2 đến 150 ký tự hợp lệ',
       );
     }
-
-    return defaultData;
+    return normalized;
   }
-  async create(userId: string, dto: CreateProjectDto) {
-    return this.prisma.$transaction(async (tx) => {
-      const theme = await tx.theme.findFirst({
-        where: {
-          id: dto.themeId,
-          status: ThemeStatus.PUBLISHED,
-          deletedAt: null,
 
-          category: {
-            status: CategoryStatus.ACTIVE,
-            deletedAt: null,
-          },
-        },
+  private async findOwnedProject(
+    userId: string,
+    projectId: string,
+    db: Prisma.TransactionClient = this.prisma,
+  ): Promise<ProjectDetail> {
+    const project = await db.project.findFirst({
+      where: { id: projectId, userId },
+      select: projectDetailSelect,
+    });
+    if (!project) {
+      // Identical response for a missing project and one owned by another user.
+      throw new NotFoundException('Không tìm thấy thiệp');
+    }
+    if (
+      project.themeVersion?.id !== project.themeVersionId ||
+      project.themeVersion?.themeId !== project.themeId ||
+      !project.themeVersion.isPublished
+    ) {
+      throw new ConflictException('Dữ liệu phiên bản thiệp không nhất quán');
+    }
+    return withEffectiveProjectStatus(project, new Date());
+  }
 
-        select: {
-          id: true,
-          currentVersionId: true,
+  /**
+   * POST /projects
+   * Allows a private draft for both free and paid themes.
+   * Creating a draft does NOT grant an entitlement or allow publishing.
+   */
+  async create(userId: string, dto: CreateProjectDto): Promise<ProjectDetail> {
+    this.assertOwner(userId);
+    this.assertAllowedFields(dto, ['themeId', 'name']);
+    this.assertId(dto.themeId, 'Theme ID');
+    const name = this.normalizeName(dto.name);
 
-          currentVersion: {
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
+          const theme = await tx.theme.findFirst({
+            where: {
+              id: dto.themeId,
+              deletedAt: null,
+              status: ThemeStatus.PUBLISHED,
+              category: {
+                is: { status: CategoryStatus.ACTIVE, deletedAt: null },
+              },
+              currentVersionId: { not: null },
+              currentVersion: { is: { isPublished: true } },
+            },
             select: {
               id: true,
-              themeId: true,
-              schema: true,
-              isPublished: true,
+              currentVersionId: true,
+              currentVersion: {
+                select: {
+                  id: true,
+                  themeId: true,
+                  isPublished: true,
+                  schema: true,
+                  styles: true,
+                },
+              },
             },
-          },
+          });
+
+          const version = theme?.currentVersion;
+          if (
+            !theme ||
+            !version ||
+            theme.currentVersionId !== version.id ||
+            version.themeId !== theme.id ||
+            !version.isPublished
+          ) {
+            throw new NotFoundException(
+              'Không tìm thấy theme hoặc theme không khả dụng',
+            );
+          }
+
+          let data: Prisma.InputJsonObject;
+          try {
+            validateThemeSchema(version.schema);
+            validateThemeStyles(version.styles);
+            data = getDefaultProjectData(version.schema);
+          } catch (error) {
+            if (error instanceof BadRequestException) {
+              // Invalid persisted version is not a customer input error.
+              throw new ConflictException(
+                'Phiên bản theme chưa có dữ liệu hợp lệ',
+              );
+            }
+            throw error;
+          }
+
+          return tx.project.create({
+            data: {
+              userId,
+              themeId: theme.id,
+              themeVersionId: version.id,
+              name,
+              data,
+              status: ProjectStatus.DRAFT,
+              slug: null,
+              publishedAt: null,
+              expiresAt: null,
+            },
+            select: projectDetailSelect,
+          });
         },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
+    } catch (error) {
+      return handlePrismaError(error, {
+        duplicate: 'Dữ liệu thiệp bị trùng lặp',
+        notFound: 'Không tìm thấy người dùng hoặc theme',
+        foreignKey: 'Người dùng hoặc phiên bản theme không còn khả dụng',
       });
-
-      if (!theme) {
-        throw new NotFoundException(
-          'Không tìm thấy theme hoặc theme không khả dụng',
-        );
-      }
-
-      const version = theme.currentVersion;
-
-      if (!version || !version.isPublished || version.themeId !== theme.id) {
-        throw new BadRequestException(
-          'Theme chưa có phiên bản hợp lệ để sử dụng',
-        );
-      }
-
-      const defaultData = this.getDefaultProjectData(version.schema);
-
-      return tx.project.create({
-        data: {
-          userId,
-          themeId: theme.id,
-          themeVersionId: version.id,
-
-          name: dto.name.trim(),
-
-          status: ProjectStatus.DRAFT,
-
-          data: defaultData,
-        },
-
-        select: projectDetailSelect,
-      });
-    });
+    }
   }
+
+  /**
+   * GET /projects/me
+   */
   async findAllMine(userId: string, query: QueryProjectsDto) {
+    this.assertOwner(userId);
+    this.assertAllowedFields(query, [
+      'page',
+      'limit',
+      'search',
+      'status',
+      'themeId',
+    ]);
     const { page = 1, limit = 10, search, status, themeId } = query;
 
-    const skip = (page - 1) * limit;
+    if (
+      !Number.isSafeInteger(page) ||
+      page < 1 ||
+      page > 100_000 ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 100
+    ) {
+      throw new BadRequestException('Thông số phân trang không hợp lệ');
+    }
+    if (
+      status !== undefined &&
+      !Object.values(ProjectStatus).includes(status)
+    ) {
+      throw new BadRequestException('Trạng thái thiệp không hợp lệ');
+    }
+    if (themeId !== undefined) this.assertId(themeId, 'Theme ID');
+    if (
+      search !== undefined &&
+      (typeof search !== 'string' ||
+        search.length > 150 ||
+        search.includes('\u0000'))
+    ) {
+      throw new BadRequestException('Từ khóa tìm kiếm không hợp lệ');
+    }
+    const keyword = search?.trim();
 
+    const now = new Date();
     const where: Prisma.ProjectWhereInput = {
       userId,
-
-      ...(status && {
-        status,
+      ...(status !== undefined && {
+        AND: [effectiveStatusFilter(status, now)],
       }),
-
-      ...(themeId && {
-        themeId,
-      }),
-
-      ...(search?.trim() && {
-        name: {
-          contains: search.trim(),
-          mode: 'insensitive',
-        },
+      ...(themeId !== undefined && { themeId }),
+      ...(keyword && {
+        OR: [
+          { name: { contains: keyword, mode: 'insensitive' } },
+          { slug: { contains: keyword, mode: 'insensitive' } },
+        ],
       }),
     };
 
-    const [items, total] = await this.prisma.$transaction([
-      this.prisma.project.findMany({
-        where,
-        skip,
-        take: limit,
-
-        orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
-
-        select: projectListSelect,
-      }),
-
-      this.prisma.project.count({
-        where,
-      }),
-    ]);
+    const [items, total] = await this.prisma.$transaction(
+      [
+        this.prisma.project.findMany({
+          where,
+          orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+          skip: (page - 1) * limit,
+          take: limit,
+          select: projectListSelect,
+        }),
+        this.prisma.project.count({ where }),
+      ],
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
 
     return {
-      items,
-
+      items: items.map((item) => withEffectiveProjectStatus(item, now)),
       meta: {
         page,
         limit,
@@ -181,125 +301,147 @@ export class ProjectsService {
       },
     };
   }
-  async findOne(userId: string, projectId: string) {
+
+  /**
+   * GET /projects/:id
+   */
+  async findOne(userId: string, projectId: string): Promise<ProjectDetail> {
+    this.assertOwner(userId);
+    this.assertId(projectId, 'Project ID');
     return this.findOwnedProject(userId, projectId);
   }
-  async update(userId: string, projectId: string, dto: UpdateProjectDto) {
-    if (dto.name === undefined && dto.data === undefined) {
+
+  /**
+   * PATCH /projects/:id
+   * Only name and a full replacement of data are accepted.
+   */
+  async update(
+    userId: string,
+    projectId: string,
+    dto: UpdateProjectDto,
+  ): Promise<ProjectDetail> {
+    this.assertOwner(userId);
+    this.assertId(projectId, 'Project ID');
+
+    this.assertAllowedFields(dto, ['name', 'data']);
+    const data: Prisma.ProjectUpdateManyMutationInput = {};
+    if (dto.name !== undefined) data.name = this.normalizeName(dto.name);
+    if (dto.data !== undefined) data.data = validateProjectData(dto.data);
+
+    if (Object.keys(data).length === 0) {
       throw new BadRequestException('Không có dữ liệu cần cập nhật');
     }
 
-    const updateData: Prisma.ProjectUpdateInput = {};
-
-    if (dto.name !== undefined) {
-      if (typeof dto.name !== 'string' || dto.name.trim().length < 2) {
-        throw new BadRequestException('Tên dự án phải có ít nhất 2 ký tự');
-      }
-
-      updateData.name = dto.name.trim();
-    }
-
-    if (dto.data !== undefined) {
-      if (
-        !dto.data ||
-        typeof dto.data !== 'object' ||
-        Array.isArray(dto.data)
-      ) {
-        throw new BadRequestException('Nội dung dự án không hợp lệ');
-      }
-
-      updateData.data = dto.data as Prisma.InputJsonObject;
-    }
-
     try {
-      return await this.prisma.project.update({
-        where: {
-          id: projectId,
-          userId,
+      return await this.prisma.$transaction(
+        async (tx) => {
+          const project = await tx.project.findFirst({
+            where: { id: projectId, userId },
+            select: { id: true, status: true, expiresAt: true },
+          });
+          if (!project) throw new NotFoundException('Không tìm thấy thiệp');
+          if (
+            !EDITABLE_STATUSES.includes(
+              effectiveProjectStatus(project, new Date()),
+            )
+          ) {
+            throw new ConflictException(
+              'Chỉ có thể sửa thiệp nháp hoặc thiệp đã ngừng xuất bản',
+            );
+          }
+
+          // Owner and status are checked again in the actual write.
+          const result = await tx.project.updateMany({
+            where: {
+              id: projectId,
+              userId,
+              status: { in: EDITABLE_STATUSES },
+              ...activeWindowFilter(new Date()),
+            },
+            data,
+          });
+
+          if (result.count !== 1) {
+            throw new ConflictException('Thiệp đã thay đổi, vui lòng thử lại');
+          }
+          return this.findOwnedProject(userId, projectId, tx);
         },
-
-        data: updateData,
-
-        select: projectDetailSelect,
-      });
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
     } catch (error) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2025'
-      ) {
-        throw new NotFoundException('Không tìm thấy dự án');
-      }
-
-      throw error;
+      return handlePrismaError(error, {
+        duplicate: 'Dữ liệu thiệp bị trùng lặp',
+        notFound: 'Không tìm thấy thiệp',
+        foreignKey: 'Thiệp đang có dữ liệu liên kết',
+      });
     }
   }
-  async remove(userId: string, projectId: string) {
-    return this.prisma.$transaction(async (tx) => {
-      const project = await tx.project.findFirst({
-        where: {
-          id: projectId,
-          userId,
-        },
 
-        select: {
-          id: true,
-          status: true,
+  /**
+   * DELETE /projects/:id
+   * Project has no deletedAt column. Only pristine drafts may be hard-deleted.
+   * Keep all published/previously published projects and paid/guest references.
+   */
+  async remove(
+    userId: string,
+    projectId: string,
+  ): Promise<{ message: string }> {
+    this.assertOwner(userId);
+    this.assertId(projectId, 'Project ID');
 
-          _count: {
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
+          const project = await tx.project.findFirst({
+            where: { id: projectId, userId },
             select: {
-              orderItems: true,
-              guests: true,
+              id: true,
+              status: true,
+              publishedAt: true,
+              _count: { select: { guests: true, orderItems: true } },
             },
-          },
+          });
+
+          if (!project) throw new NotFoundException('Không tìm thấy thiệp');
+          if (
+            project.status !== ProjectStatus.DRAFT ||
+            project.publishedAt !== null
+          ) {
+            throw new ConflictException(
+              'Chỉ được xóa thiệp nháp chưa từng xuất bản',
+            );
+          }
+          if (project._count.guests > 0 || project._count.orderItems > 0) {
+            throw new ConflictException(
+              'Thiệp đang có khách mời hoặc đơn hàng liên kết',
+            );
+          }
+
+          const result = await tx.project.deleteMany({
+            where: {
+              id: projectId,
+              userId,
+              status: ProjectStatus.DRAFT,
+              publishedAt: null,
+              guests: { none: {} },
+              orderItems: { none: {} },
+            },
+          });
+
+          if (result.count !== 1) {
+            throw new ConflictException('Thiệp đã thay đổi, vui lòng tải lại');
+          }
+
+          return { message: 'Xóa thiệp thành công' };
         },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
+    } catch (error) {
+      return handlePrismaError(error, {
+        duplicate: 'Dữ liệu thiệp bị trùng lặp',
+        notFound: 'Không tìm thấy thiệp',
+        foreignKey: 'Thiệp đang có dữ liệu liên kết',
       });
-
-      if (!project) {
-        throw new NotFoundException('Không tìm thấy dự án');
-      }
-
-      if (project.status === ProjectStatus.PUBLISHED) {
-        throw new ConflictException(
-          'Vui lòng ngừng xuất bản trước khi xóa dự án',
-        );
-      }
-
-      if (project._count.orderItems > 0) {
-        throw new ConflictException(
-          'Không thể xóa dự án đã phát sinh đơn hàng',
-        );
-      }
-
-      if (project._count.guests > 0) {
-        throw new ConflictException('Không thể xóa dự án đã có khách mời');
-      }
-
-      const result = await tx.project.deleteMany({
-        where: {
-          id: projectId,
-          userId,
-
-          status: {
-            not: ProjectStatus.PUBLISHED,
-          },
-
-          orderItems: {
-            none: {},
-          },
-
-          guests: {
-            none: {},
-          },
-        },
-      });
-
-      if (result.count !== 1) {
-        throw new ConflictException('Dự án đã thay đổi, vui lòng thử lại');
-      }
-
-      return {
-        message: 'Xóa dự án thành công',
-      };
-    });
+    }
   }
 }

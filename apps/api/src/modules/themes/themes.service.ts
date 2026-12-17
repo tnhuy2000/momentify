@@ -7,8 +7,9 @@ import {
 
 import { Prisma, ThemeStatus, CategoryStatus } from '@prisma/client';
 
+import { handlePrismaError } from '../../common/utils/prisma-error.util';
 import { PrismaService } from '../../database/prisma.service';
-import { slugify } from '../../common/utils/slug.util';
+import { generateSlug, isValidSlug } from '../../common/utils/slug.util';
 
 import { CreateThemeDto } from './dto/create-theme.dto';
 import { UpdateThemeDto } from './dto/update-theme.dto';
@@ -109,7 +110,7 @@ export class ThemesService {
    * Chuẩn hóa slug.
    */
   private normalizeSlug(value: string): string {
-    const slug = slugify(value);
+    const slug = generateSlug(value);
 
     if (slug.length < 2 || slug.length > 150) {
       throw new BadRequestException('Slug phải có từ 2 đến 150 ký tự');
@@ -127,16 +128,28 @@ export class ThemesService {
   ) {
     const currentPrice = new Prisma.Decimal(price);
 
-    if (currentPrice.isNegative()) {
-      throw new BadRequestException('Giá bán không được nhỏ hơn 0');
+    if (
+      !currentPrice.isFinite() ||
+      !currentPrice.isInteger() ||
+      currentPrice.isNegative() ||
+      currentPrice.greaterThan(2147483647)
+    ) {
+      throw new BadRequestException(
+        'Giá bán phải là số nguyên từ 0 đến 2147483647',
+      );
     }
 
     if (compareAtPrice != null) {
       const originalPrice = new Prisma.Decimal(compareAtPrice);
 
-      if (originalPrice.lessThan(currentPrice)) {
+      if (
+        !originalPrice.isFinite() ||
+        !originalPrice.isInteger() ||
+        originalPrice.greaterThan(2147483647) ||
+        originalPrice.lessThan(currentPrice)
+      ) {
         throw new BadRequestException(
-          'Giá niêm yết không được nhỏ hơn giá bán',
+          'Giá niêm yết phải là số nguyên hợp lệ và không nhỏ hơn giá bán',
         );
       }
     }
@@ -146,23 +159,11 @@ export class ThemesService {
    * Xử lý các lỗi Prisma thường gặp.
    */
   private handlePrismaError(error: unknown): never {
-    if (error instanceof Prisma.PrismaClientKnownRequestError) {
-      switch (error.code) {
-        case 'P2002':
-          throw new ConflictException('Dữ liệu theme bị trùng lặp');
-
-        case 'P2025':
-          throw new NotFoundException('Không tìm thấy theme');
-
-        case 'P2003':
-          throw new ConflictException('Dữ liệu liên kết không hợp lệ');
-
-        case 'P2034':
-          throw new ConflictException('Dữ liệu vừa thay đổi, vui lòng thử lại');
-      }
-    }
-
-    throw error;
+    return handlePrismaError(error, {
+      duplicate: 'Dữ liệu theme bị trùng lặp',
+      notFound: 'Không tìm thấy theme',
+      foreignKey: 'Dữ liệu liên kết không hợp lệ',
+    });
   }
 
   /**
@@ -198,7 +199,7 @@ export class ThemesService {
   async create(dto: CreateThemeDto) {
     const name = dto.name.trim();
 
-    const slug = this.normalizeSlug(dto.slug ?? name);
+    const slug = this.resolveThemeSlug(dto.name, dto.slug);
 
     this.validatePricing(dto.price, dto.compareAtPrice);
 
@@ -399,7 +400,7 @@ export class ThemesService {
    * PATCH /themes/:id
    */
   async update(id: string, dto: UpdateThemeDto) {
-    if (Object.keys(dto).length === 0) {
+    if (Object.values(dto).every((value) => value === undefined)) {
       throw new BadRequestException('Không có dữ liệu cần cập nhật');
     }
 
@@ -411,11 +412,20 @@ export class ThemesService {
     ) {
       throw new BadRequestException('Dữ liệu cập nhật không hợp lệ');
     }
+    if (dto.slug !== undefined && !isValidSlug(dto.slug)) {
+      throw new BadRequestException(
+        'Slug không hợp lệ hoặc thuộc danh sách dành riêng',
+      );
+    }
 
     try {
       return await this.prisma.$transaction(
         async (tx) => {
           const existing = await this.findExistingTheme(id, tx);
+
+          if (existing.status === ThemeStatus.ARCHIVED) {
+            throw new ConflictException('Không thể cập nhật theme đã lưu trữ');
+          }
 
           const data: Prisma.ThemeUpdateInput = {};
 
@@ -506,6 +516,7 @@ export class ThemesService {
             where: {
               id,
               deletedAt: null,
+              status: { not: ThemeStatus.ARCHIVED },
             },
 
             data,
@@ -570,7 +581,17 @@ export class ThemesService {
       this.handlePrismaError(error);
     }
   }
+  private resolveThemeSlug(name: string, inputSlug?: string): string {
+    const slug = inputSlug === undefined ? generateSlug(name) : inputSlug;
 
+    if (!isValidSlug(slug)) {
+      throw new BadRequestException(
+        'Slug không hợp lệ hoặc thuộc danh sách dành riêng',
+      );
+    }
+
+    return slug;
+  }
   // ============================================================
   // THEME VERSION MANAGEMENT
   // Milestone 3.7.3

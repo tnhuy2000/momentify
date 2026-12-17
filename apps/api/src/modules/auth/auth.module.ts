@@ -24,7 +24,7 @@ import { JwtStrategy } from './strategies/jwt.strategy';
           'JWT_ACCESS_SECRET',
         ),
         signOptions: {
-          expiresIn: '15m',
+          expiresIn: '60m',
         },
       }),
     }),

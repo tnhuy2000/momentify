@@ -7,12 +7,17 @@ import {
 
 import { Prisma, ThemeStatus, CategoryStatus } from '@prisma/client';
 
+import { handlePrismaError } from '../../common/utils/prisma-error.util';
 import { PrismaService } from '../../database/prisma.service';
 
 import {
   themeAdminDetailSelect,
   themeVersionSelect,
 } from './constants/theme-select.constant';
+import {
+  validateThemeSchema,
+  validateThemeStyles,
+} from './utils/theme-schema.util';
 
 @Injectable()
 export class ThemePublicationService {
@@ -87,63 +92,15 @@ export class ThemePublicationService {
       throw new BadRequestException('Danh mục không hoạt động hoặc đã bị xóa');
     }
   }
-
-  private isJsonObject(value: unknown): value is Record<string, unknown> {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
-  }
-
   /**
-   * Kiểm tra schema trước khi xuất bản.
+   * Kiểm tra schema và styles trước khi xuất bản.
    */
-  private validatePublishableSchema(schema: unknown) {
-    if (!this.isJsonObject(schema)) {
-      throw new BadRequestException('Schema không hợp lệ');
-    }
-
-    const schemaVersion = schema.schemaVersion;
-
-    if (
-      typeof schemaVersion !== 'number' ||
-      !Number.isInteger(schemaVersion) ||
-      schemaVersion < 1
-    ) {
-      throw new BadRequestException('schemaVersion không hợp lệ');
-    }
-
-    if (!Array.isArray(schema.sections) || schema.sections.length === 0) {
-      throw new BadRequestException('Phiên bản phải có ít nhất một section');
-    }
-
-    if (!this.isJsonObject(schema.defaultData)) {
-      throw new BadRequestException('defaultData phải là một JSON object');
-    }
-
-    const sectionIds = new Set<string>();
-
-    for (const section of schema.sections) {
-      if (!this.isJsonObject(section)) {
-        throw new BadRequestException('Section không hợp lệ');
-      }
-
-      if (typeof section.id !== 'string' || section.id.trim().length === 0) {
-        throw new BadRequestException('Section phải có id hợp lệ');
-      }
-
-      if (
-        typeof section.type !== 'string' ||
-        section.type.trim().length === 0
-      ) {
-        throw new BadRequestException('Section phải có type hợp lệ');
-      }
-
-      const sectionId = section.id.trim();
-
-      if (sectionIds.has(sectionId)) {
-        throw new BadRequestException(`Section ID bị trùng lặp: ${sectionId}`);
-      }
-
-      sectionIds.add(sectionId);
-    }
+  private validatePublishableVersion(version: {
+    schema: unknown;
+    styles: unknown;
+  }): void {
+    validateThemeSchema(version.schema);
+    validateThemeStyles(version.styles);
   }
 
   /**
@@ -174,23 +131,11 @@ export class ThemePublicationService {
   }
 
   private handlePrismaError(error: unknown): never {
-    if (error instanceof Prisma.PrismaClientKnownRequestError) {
-      switch (error.code) {
-        case 'P2002':
-          throw new ConflictException('Dữ liệu bị trùng lặp');
-
-        case 'P2003':
-          throw new ConflictException('Dữ liệu liên kết không hợp lệ');
-
-        case 'P2025':
-          throw new NotFoundException('Không tìm thấy theme hoặc phiên bản');
-
-        case 'P2034':
-          throw new ConflictException('Dữ liệu vừa thay đổi, vui lòng thử lại');
-      }
-    }
-
-    throw error;
+    return handlePrismaError(error, {
+      duplicate: 'Dữ liệu bị trùng lặp',
+      notFound: 'Không tìm thấy theme hoặc phiên bản',
+      foreignKey: 'Dữ liệu liên kết không hợp lệ',
+    });
   }
 
   // ============================================================
@@ -225,7 +170,7 @@ export class ThemePublicationService {
             };
           }
 
-          this.validatePublishableSchema(version.schema);
+          this.validatePublishableVersion(version);
 
           if (theme.status === ThemeStatus.PUBLISHED) {
             this.validateActiveCategory(theme.category);
@@ -343,7 +288,7 @@ export class ThemePublicationService {
             );
           }
 
-          this.validatePublishableSchema(version.schema);
+          this.validatePublishableVersion(version);
 
           if (theme.status === ThemeStatus.PUBLISHED) {
             this.validateActiveCategory(theme.category);
@@ -430,7 +375,7 @@ export class ThemePublicationService {
             );
           }
 
-          this.validatePublishableSchema(version.schema);
+          this.validatePublishableVersion(version);
 
           if (theme.status === ThemeStatus.PUBLISHED) {
             return {

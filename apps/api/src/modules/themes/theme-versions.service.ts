@@ -7,6 +7,7 @@ import {
 
 import { Prisma, ThemeStatus } from '@prisma/client';
 
+import { handlePrismaError } from '../../common/utils/prisma-error.util';
 import { PrismaService } from '../../database/prisma.service';
 
 import { CreateThemeVersionDto } from './dto/create-theme-version.dto';
@@ -16,6 +17,10 @@ import {
   themeVersionListSelect,
   themeVersionSelect,
 } from './constants/theme-select.constant';
+import {
+  validateThemeSchema,
+  validateThemeStyles,
+} from './utils/theme-schema.util';
 
 @Injectable()
 export class ThemeVersionsService {
@@ -109,71 +114,13 @@ export class ThemeVersionsService {
   }
 
   /**
-   * Kiểm tra giá trị là JSON object.
-   */
-  private isJsonObject(value: unknown): value is Record<string, unknown> {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
-  }
-
-  /**
    * Kiểm tra cấu trúc schema cơ bản.
    *
    * Validation chi tiết theo từng loại section
    * sẽ được triển khai trong Theme Engine.
    */
   private validateSchema(schema: unknown): Prisma.InputJsonObject {
-    if (!this.isJsonObject(schema)) {
-      throw new BadRequestException('Schema phải là một JSON object');
-    }
-
-    const schemaVersion = schema.schemaVersion;
-
-    if (
-      typeof schemaVersion !== 'number' ||
-      !Number.isInteger(schemaVersion) ||
-      schemaVersion < 1
-    ) {
-      throw new BadRequestException(
-        'schemaVersion phải là số nguyên lớn hơn 0',
-      );
-    }
-
-    if (!Array.isArray(schema.sections)) {
-      throw new BadRequestException('Schema phải có danh sách sections');
-    }
-
-    if (!this.isJsonObject(schema.defaultData)) {
-      throw new BadRequestException(
-        'Schema phải có defaultData là một JSON object',
-      );
-    }
-
-    const sectionIds = new Set<string>();
-
-    for (const section of schema.sections) {
-      if (!this.isJsonObject(section)) {
-        throw new BadRequestException('Section phải là một JSON object');
-      }
-
-      if (typeof section.id !== 'string' || section.id.trim().length === 0) {
-        throw new BadRequestException('Section phải có id hợp lệ');
-      }
-
-      if (
-        typeof section.type !== 'string' ||
-        section.type.trim().length === 0
-      ) {
-        throw new BadRequestException('Section phải có type hợp lệ');
-      }
-
-      const sectionId = section.id.trim();
-
-      if (sectionIds.has(sectionId)) {
-        throw new BadRequestException(`Section ID bị trùng lặp: ${sectionId}`);
-      }
-
-      sectionIds.add(sectionId);
-    }
+    validateThemeSchema(schema);
 
     return schema as Prisma.InputJsonObject;
   }
@@ -182,9 +129,11 @@ export class ThemeVersionsService {
    * Kiểm tra cấu trúc styles.
    */
   private validateStyles(styles: unknown): Prisma.InputJsonObject {
-    if (!this.isJsonObject(styles)) {
+    if (styles == null) {
       throw new BadRequestException('Styles phải là một JSON object');
     }
+
+    validateThemeStyles(styles);
 
     return styles as Prisma.InputJsonObject;
   }
@@ -193,25 +142,11 @@ export class ThemeVersionsService {
    * Xử lý lỗi Prisma.
    */
   private handlePrismaError(error: unknown): never {
-    if (error instanceof Prisma.PrismaClientKnownRequestError) {
-      switch (error.code) {
-        case 'P2002':
-          throw new ConflictException(
-            'Số phiên bản đã tồn tại, vui lòng thử lại',
-          );
-
-        case 'P2025':
-          throw new NotFoundException('Không tìm thấy theme hoặc phiên bản');
-
-        case 'P2003':
-          throw new ConflictException('Phiên bản đang có dữ liệu liên kết');
-
-        case 'P2034':
-          throw new ConflictException('Dữ liệu vừa thay đổi, vui lòng thử lại');
-      }
-    }
-
-    throw error;
+    return handlePrismaError(error, {
+      duplicate: 'Số phiên bản đã tồn tại, vui lòng thử lại',
+      notFound: 'Không tìm thấy theme hoặc phiên bản',
+      foreignKey: 'Phiên bản đang có dữ liệu liên kết',
+    });
   }
 
   // ============================================================
@@ -312,11 +247,13 @@ export class ThemeVersionsService {
           isCurrent: version.id === theme.currentVersionId,
 
           canEdit:
+            theme.status !== ThemeStatus.ARCHIVED &&
             !version.isPublished &&
             version._count.currentFor === 0 &&
             version._count.projects === 0,
 
           canDelete:
+            theme.status !== ThemeStatus.ARCHIVED &&
             !version.isPublished &&
             version._count.currentFor === 0 &&
             version._count.projects === 0,
@@ -355,6 +292,7 @@ export class ThemeVersionsService {
         const version = await this.findExistingVersion(themeId, versionId, tx);
 
         const canModify =
+          theme.status !== ThemeStatus.ARCHIVED &&
           !version.isPublished &&
           version._count.currentFor === 0 &&
           version._count.projects === 0;
@@ -417,10 +355,7 @@ export class ThemeVersionsService {
     try {
       return await this.prisma.$transaction(
         async (tx) => {
-          const existing = await this.validateWritableTheme(themeId, tx);
-          if (existing.status === ThemeStatus.ARCHIVED) {
-            throw new ConflictException('Không thể cập nhật theme đã lưu trữ');
-          }
+          await this.validateWritableTheme(themeId, tx);
 
           const version = await this.findExistingVersion(
             themeId,
@@ -448,6 +383,7 @@ export class ThemeVersionsService {
 
               theme: {
                 deletedAt: null,
+                status: { not: ThemeStatus.ARCHIVED },
               },
             },
 
@@ -511,6 +447,7 @@ export class ThemeVersionsService {
 
               theme: {
                 deletedAt: null,
+                status: { not: ThemeStatus.ARCHIVED },
               },
             },
           });
