@@ -24,3 +24,7 @@ pnpm-debug.log*
 # OS
 .DS_Store
 Thumbs.db
+
+# Testing
+coverage/
+.nyc_output/
