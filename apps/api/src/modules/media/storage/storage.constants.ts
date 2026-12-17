@@ -1,0 +1,6 @@
+export const STORAGE_PROVIDER = Symbol('STORAGE_PROVIDER');
+export const STORAGE_CONFIG = Symbol('STORAGE_CONFIG');
+export const STORAGE_S3_CLIENT = Symbol('STORAGE_S3_CLIENT');
+
+export const STORAGE_MAX_OBJECT_BYTES = 5 * 1024 * 1024;
+export const STORAGE_READ_TTL_SECONDS = 300;

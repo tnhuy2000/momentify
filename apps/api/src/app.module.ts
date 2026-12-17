@@ -13,6 +13,7 @@ import { CategoriesModule } from './modules/categories/categories.module';
 import { ProjectsModule } from './modules/projects/projects.module';
 import { ThemesModule } from './modules/themes/themes.module';
 import { PublicInvitationsModule } from './modules/public-invitations/public-invitations.module';
+import { MediaModule } from './modules/media/media.module';
 
 @Module({
   imports: [
@@ -36,6 +37,7 @@ import { PublicInvitationsModule } from './modules/public-invitations/public-inv
     ProjectsModule,
     ThemesModule,
     PublicInvitationsModule,
+    MediaModule
   ],
   providers: [
     {
