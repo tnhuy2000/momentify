@@ -1,5 +1,9 @@
 import { Prisma } from '@prisma/client';
 
+// ============================================================
+// THEME SELECT
+// ============================================================
+
 export const themeListSelect = {
   id: true,
   name: true,
@@ -52,15 +56,31 @@ export const themeAdminDetailSelect = {
   },
 } satisfies Prisma.ThemeSelect;
 
-export const themeVersionSelect = {
+// ============================================================
+// THEME VERSION SELECT
+// ============================================================
+
+export const themeVersionListSelect = {
   id: true,
   themeId: true,
   version: true,
   name: true,
   description: true,
   thumbnail: true,
-  schema: true,
-  styles: true,
   isPublished: true,
   createdAt: true,
+
+  _count: {
+    select: {
+      projects: true,
+      currentFor: true,
+    },
+  },
+} satisfies Prisma.ThemeVersionSelect;
+
+export const themeVersionSelect = {
+  ...themeVersionListSelect,
+
+  schema: true,
+  styles: true,
 } satisfies Prisma.ThemeVersionSelect;
