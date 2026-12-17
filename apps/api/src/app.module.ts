@@ -24,7 +24,7 @@ import { PublicInvitationsModule } from './modules/public-invitations/public-inv
       {
         name: 'default',
         ttl: 60000,
-        limit: 120,
+        limit: 60,
       },
     ]),
     DatabaseModule,
