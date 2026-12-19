@@ -182,8 +182,9 @@ model ThemeVersion {
 
   createdAt DateTime @default(now())
 
-  currentFor Theme[]   @relation("CurrentThemeVersion")
+  currentFor Theme[]             @relation("CurrentThemeVersion")
   projects   Project[]
+  mediaLinks ThemeVersionMedia[]
 
   @@unique([themeId, version])
   @@index([themeId, createdAt])
@@ -216,10 +217,11 @@ model Project {
   publishedAt DateTime?
   expiresAt   DateTime?
 
-  createdAt  DateTime    @default(now())
-  updatedAt  DateTime    @updatedAt
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
   guests     Guest[]
   orderItems OrderItem[]
+  mediaLinks ProjectMedia[]
 
   @@index([userId, status])
   @@index([themeId])
@@ -277,14 +279,48 @@ model MediaAsset {
 
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
 
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
-  archivedAt DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  archivedAt       DateTime?
+  cleanupStartedAt DateTime?
+
+  projectLinks      ProjectMedia[]
+  themeVersionLinks ThemeVersionMedia[]
 
   @@index([userId, createdAt])
   @@index([status, updatedAt])
   @@index([userId, archivedAt, createdAt])
   @@map("media_assets")
+}
+
+model ProjectMedia {
+  projectId String
+  mediaId   String
+  position  Int
+
+  createdAt DateTime @default(now())
+
+  project Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  media   MediaAsset @relation(fields: [mediaId], references: [id], onDelete: Restrict)
+
+  @@id([projectId, mediaId])
+  @@unique([projectId, position])
+  @@index([mediaId])
+  @@map("project_media")
+}
+
+model ThemeVersionMedia {
+  themeVersionId String
+  mediaId        String
+
+  createdAt DateTime @default(now())
+
+  themeVersion ThemeVersion @relation(fields: [themeVersionId], references: [id], onDelete: Cascade)
+  media        MediaAsset   @relation(fields: [mediaId], references: [id], onDelete: Restrict)
+
+  @@id([themeVersionId, mediaId])
+  @@index([mediaId])
+  @@map("theme_version_media")
 }
 
 // ==========================================

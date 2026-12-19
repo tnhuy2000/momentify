@@ -15,6 +15,10 @@ export class MediaReferenceService {
     // Call in a bounded transaction; no identifiers or SQL supplied by clients.
     const rows = await tx.$queryRaw<Array<{ inUse: boolean }>>`
       SELECT EXISTS (
+        SELECT 1 FROM "project_media" WHERE "mediaId" = ${id}
+        UNION ALL
+        SELECT 1 FROM "theme_version_media" WHERE "mediaId" = ${id}
+        UNION ALL
         SELECT 1 FROM "projects"
           WHERE strpos("data"::text, ${id}) > 0 OR strpos("data"::text, ${fileName}) > 0
         UNION ALL

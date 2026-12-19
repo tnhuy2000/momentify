@@ -20,6 +20,14 @@ import { MediaManagementService } from './services/media-management.service';
 
 import { MediaReferenceService } from './services/media-reference.service';
 
+import { MediaQuotaService } from './services/media-quota.service';
+import { ProjectMediaService } from './services/project-media.service';
+import { MediaCleanupService } from './services/media-cleanup.service';
+
+import { MediaQuotaController } from './controllers/media-quota.controller';
+import { ProjectMediaController } from './controllers/project-media.controller';
+import { AdminMediaCleanupController } from './controllers/admin-media-cleanup.controller';
+
 @Module({
   imports: [StorageModule],
 
@@ -27,6 +35,9 @@ import { MediaReferenceService } from './services/media-reference.service';
     MediaController,
     MediaManagementController,
     AdminMediaController,
+    MediaQuotaController,
+    ProjectMediaController,
+    AdminMediaCleanupController,
   ],
 
   providers: [
@@ -36,6 +47,9 @@ import { MediaReferenceService } from './services/media-reference.service';
     ImageOptimizationService,
     MediaManagementService,
     MediaReferenceService,
+    MediaQuotaService,
+    ProjectMediaService,
+    MediaCleanupService,
   ],
 
   exports: [StorageModule],

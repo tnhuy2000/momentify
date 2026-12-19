@@ -5,13 +5,14 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { MediaBucket, MediaStatus, MediaType } from '@prisma/client';
+import { MediaStatus } from '@prisma/client';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma.service';
 import { STORAGE_PROVIDER } from '../storage/storage.constants';
 import type { StorageProvider } from '../storage/storage-provider.interface';
 import { makeImageStorageKey } from '../utils/media-upload.util';
 import { ImageOptimizationService } from './image-optimization.service';
+import { MediaQuotaService } from './media-quota.service';
 
 const readyMediaSelect = {
   id: true,
@@ -35,6 +36,7 @@ export class MediaService {
     private readonly prisma: PrismaService,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
     private readonly imageOptimization: ImageOptimizationService,
+    private readonly quota: MediaQuotaService,
   ) {}
 
   async uploadImage(userId: string, file: Express.Multer.File | undefined) {
@@ -46,25 +48,15 @@ export class MediaService {
       image.mimeType,
     );
 
-    // Persist key first. If create fails, storage is never called.
-    const pending = await this.prisma.mediaAsset.create({
-      data: {
-        userId,
-        fileName,
-        originalName: image.originalName,
-        storageKey,
-        publicUrl: null,
-        mimeType: image.mimeType,
-        width: image.width,
-        height: image.height,
-        sizeBytes: BigInt(image.sizeBytes),
-        originalSizeBytes: BigInt(image.originalSizeBytes),
-        bucket: MediaBucket.PRIVATE,
-        type: MediaType.IMAGE,
-        status: MediaStatus.PENDING,
-        storageProvider: 's3',
-      },
-      select: { id: true },
+    // Reserve quota and persist key atomically, before any R2 operation.
+    const pending = await this.quota.reserveImage(userId, {
+      fileName,
+      storageKey,
+      originalName: image.originalName,
+      width: image.width,
+      height: image.height,
+      sizeBytes: BigInt(image.sizeBytes),
+      originalSizeBytes: BigInt(image.originalSizeBytes),
     });
 
     try {

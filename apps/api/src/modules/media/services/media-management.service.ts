@@ -28,6 +28,7 @@ import {
   serializeMedia,
 } from '../utils/media-management.util';
 import { MediaReferenceService } from './media-reference.service';
+import { mediaOwnerTransaction } from '../utils/media-owner-lock.util';
 
 const missing = () => new NotFoundException('Không tìm thấy ảnh');
 const activeImageWhere = { ...readyPrivateImageWhere, archivedAt: null };
@@ -119,54 +120,47 @@ export class MediaManagementService {
     await this.assertActiveActor(actorId);
     assertMediaId(id);
     try {
-      return await this.prisma.$transaction(
-        async (tx) => {
-          const asset = await tx.mediaAsset.findFirst({
-            where: { ...activeImageWhere, id, userId: actorId },
-            select: mediaOperationSelect,
-          });
-          if (!asset) throw missing();
-          assertOptimizedKey(asset);
+      return await mediaOwnerTransaction(this.prisma, actorId, async (tx) => {
+        const asset = await tx.mediaAsset.findFirst({
+          where: { ...activeImageWhere, id, userId: actorId },
+          select: mediaOperationSelect,
+        });
+        if (!asset) throw missing();
+        assertOptimizedKey(asset);
 
-          let isUsed: boolean;
-          try {
-            // Constant SQL only. Local to this transaction/connection.
-            await tx.$queryRaw`SELECT set_config('statement_timeout', '3000', true)`;
-            isUsed = await this.references.hasKnownReference(
-              tx,
-              asset.id,
-              asset.fileName,
-            );
-          } catch {
-            throw new ServiceUnavailableException(
-              'Chưa thể kiểm tra ảnh đang được sử dụng',
-            );
-          }
-          if (isUsed)
-            throw new ConflictException(
-              'Ảnh có thể đang được sử dụng; hãy gỡ ảnh khỏi nội dung trước',
-            );
+        let isUsed: boolean;
+        try {
+          // Constant SQL only. Local to this transaction/connection.
+          await tx.$queryRaw`SELECT set_config('statement_timeout', '3000', true)`;
+          isUsed = await this.references.hasKnownReference(
+            tx,
+            asset.id,
+            asset.fileName,
+          );
+        } catch {
+          throw new ServiceUnavailableException(
+            'Chưa thể kiểm tra ảnh đang được sử dụng',
+          );
+        }
+        if (isUsed)
+          throw new ConflictException(
+            'Ảnh có thể đang được sử dụng; hãy gỡ ảnh khỏi nội dung trước',
+          );
 
-          // Logical archive only; no R2 delete, no transition to DELETING.
-          const archivedAt = new Date();
-          const result = await tx.mediaAsset.updateMany({
-            where: { ...activeImageWhere, id, userId: actorId },
-            data: { archivedAt },
-          });
-          if (result.count !== 1)
-            throw new ConflictException('Ảnh đã thay đổi, vui lòng thử lại');
-          return {
-            id,
-            archivedAt,
-            message: 'Ảnh đã được chuyển vào thư viện đã xóa',
-          };
-        },
-        {
-          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-          maxWait: 2000,
-          timeout: 6000,
-        },
-      );
+        // Logical archive only; no R2 delete, no transition to DELETING.
+        const archivedAt = new Date();
+        const result = await tx.mediaAsset.updateMany({
+          where: { ...activeImageWhere, id, userId: actorId },
+          data: { archivedAt },
+        });
+        if (result.count !== 1)
+          throw new ConflictException('Ảnh đã thay đổi, vui lòng thử lại');
+        return {
+          id,
+          archivedAt,
+          message: 'Ảnh đã được chuyển vào thư viện đã xóa',
+        };
+      });
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;
       if (code === 'P2034')

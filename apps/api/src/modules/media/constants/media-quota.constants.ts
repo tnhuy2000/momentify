@@ -1,0 +1,4 @@
+export const MEDIA_USER_QUOTA_BYTES = 100n * 1024n * 1024n;
+export const MEDIA_PROJECT_MAX_IMAGES = 30;
+export const MEDIA_CLEANUP_STALE_MS = 24 * 60 * 60 * 1000;
+export const MEDIA_CLEANUP_BATCH_SIZE = 20;

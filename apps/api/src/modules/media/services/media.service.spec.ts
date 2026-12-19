@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  PayloadTooLargeException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -12,6 +13,7 @@ import type {
 } from '../storage/storage-provider.interface';
 import { MediaService } from './media.service';
 import { ImageOptimizationService } from './image-optimization.service';
+import { MediaQuotaService } from './media-quota.service';
 
 let original: Buffer;
 let file: Express.Multer.File;
@@ -35,8 +37,13 @@ describe('MediaService optimized upload', () => {
   let failAt: string | undefined;
   let created: Record<string, unknown>;
   let uploaded: StorageUploadInput | undefined;
-  const prisma = {
+  const mockDb = {
+    $queryRaw: async () => [{ id: 'user-1' }],
     mediaAsset: {
+      aggregate: async () => ({
+        _sum: { sizeBytes: failAt === 'quota' ? 100n * 1024n * 1024n : 0n },
+        _count: { _all: 0 },
+      }),
       create: async ({ data }: { data: Record<string, unknown> }) => {
         calls.push('create');
         if (failAt === 'create') throw new Error('DB unavailable');
@@ -82,6 +89,11 @@ describe('MediaService optimized upload', () => {
         return { count: 1 };
       },
     },
+  };
+  const prisma = {
+    ...mockDb,
+    $transaction: async (work: (tx: typeof mockDb) => Promise<unknown>) =>
+      work(mockDb),
   } as unknown as PrismaService;
   const storage = {
     upload: async (input: StorageUploadInput) => {
@@ -97,6 +109,7 @@ describe('MediaService optimized upload', () => {
     prisma,
     storage,
     new ImageOptimizationService(),
+    new MediaQuotaService(prisma),
   );
 
   beforeEach(() => {
@@ -147,6 +160,14 @@ describe('MediaService optimized upload', () => {
     expect(result).not.toHaveProperty('storageKey');
     expect(result).not.toHaveProperty('publicUrl');
     expect(() => JSON.stringify(result)).not.toThrow();
+  });
+
+  it('never uploads when quota is exhausted', async () => {
+    failAt = 'quota';
+    await expect(service.uploadImage('user-1', file)).rejects.toBeInstanceOf(
+      PayloadTooLargeException,
+    );
+    expect(calls).toEqual([]);
   });
 
   it('never uploads when pending DB creation fails', async () => {

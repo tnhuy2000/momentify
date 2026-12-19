@@ -21,6 +21,8 @@ describe('MediaReferenceService (parameterized heuristic only)', () => {
       await new MediaReferenceService().hasKnownReference(tx, id, name),
     ).toBe(true);
     for (const table of [
+      'project_media',
+      'theme_version_media',
       'projects',
       'theme_versions',
       'themes',
@@ -32,7 +34,11 @@ describe('MediaReferenceService (parameterized heuristic only)', () => {
     }
     expect(sql).not.toContain(id);
     expect(sql).not.toContain(name);
-    expect(args).toEqual(Array.from({ length: 6 }, () => [id, name]).flat());
+    expect(args).toEqual([
+      id,
+      id,
+      ...Array.from({ length: 6 }, () => [id, name]).flat(),
+    ]);
   });
   it('fails closed if scan response is unexpected', async () => {
     const tx = {

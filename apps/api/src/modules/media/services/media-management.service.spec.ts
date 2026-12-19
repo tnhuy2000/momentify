@@ -90,7 +90,13 @@ describe('MediaManagementService ownership', () => {
       return { count: 1 };
     },
   };
-  const tx = { mediaAsset, $queryRaw: async () => [{ set_config: '3000' }] };
+  const tx = {
+    mediaAsset,
+    $queryRaw: async (sql: TemplateStringsArray, ...values: unknown[]) =>
+      sql.join('').includes('FOR UPDATE')
+        ? [{ id: values[0] }]
+        : [{ set_config: '3000' }],
+  };
   const prisma = {
     mediaAsset,
     user: {
