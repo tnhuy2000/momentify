@@ -54,7 +54,7 @@ function checkWebpChunks(body: Buffer): void {
   if (offset !== body.length) throw invalidImage();
 }
 
-export async function validateImage(file: Express.Multer.File | undefined) {
+export async function prepareImage(file: Express.Multer.File | undefined) {
   const upload = validateUpload(file);
   if (upload.mimeType === 'image/png') checkPngChunks(upload.body);
   if (upload.mimeType === 'image/webp') checkWebpChunks(upload.body);
@@ -104,9 +104,14 @@ export async function validateImage(file: Express.Multer.File | undefined) {
     );
   }
 
+  return { upload, image, width, height };
+}
+
+// Retain the validation-only API and its existing tests. The upload path in
+// 3.10.5 uses prepareImage + a single full decode in ImageOptimizationService.
+export async function validateImage(file: Express.Multer.File | undefined) {
+  const { upload, image, width, height } = await prepareImage(file);
   try {
-    // metadata() only reads headers. Force full pixel decoding with no resize.
-    // Discard the decoded buffer; 3.10.5 replaces this with a sanitized encode.
     await image.toColourspace('srgb').raw({ depth: 'uchar' }).toBuffer();
   } catch {
     throw invalidImage();

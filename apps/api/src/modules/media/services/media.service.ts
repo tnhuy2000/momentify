@@ -11,14 +11,15 @@ import { PrismaService } from '../../../database/prisma.service';
 import { STORAGE_PROVIDER } from '../storage/storage.constants';
 import type { StorageProvider } from '../storage/storage-provider.interface';
 import { makeImageStorageKey } from '../utils/media-upload.util';
-import { validateImage } from '../utils/media-image-validation.util';
+import { ImageOptimizationService } from './image-optimization.service';
 
-const uploadedMediaSelect = {
+const readyMediaSelect = {
   id: true,
   fileName: true,
   originalName: true,
   mimeType: true,
   sizeBytes: true,
+  originalSizeBytes: true,
   status: true,
   type: true,
   width: true,
@@ -33,12 +34,13 @@ export class MediaService {
   constructor(
     private readonly prisma: PrismaService,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
+    private readonly imageOptimization: ImageOptimizationService,
   ) {}
 
   async uploadImage(userId: string, file: Express.Multer.File | undefined) {
     if (typeof userId !== 'string' || !userId.trim())
       throw new UnauthorizedException();
-    const image = await validateImage(file);
+    const image = await this.imageOptimization.optimize(file);
     const { fileName, storageKey } = makeImageStorageKey(
       userId,
       image.mimeType,
@@ -55,8 +57,8 @@ export class MediaService {
         mimeType: image.mimeType,
         width: image.width,
         height: image.height,
-        sizeBytes: BigInt(image.body.length),
-        originalSizeBytes: BigInt(image.body.length),
+        sizeBytes: BigInt(image.sizeBytes),
+        originalSizeBytes: BigInt(image.originalSizeBytes),
         bucket: MediaBucket.PRIVATE,
         type: MediaType.IMAGE,
         status: MediaStatus.PENDING,
@@ -94,11 +96,15 @@ export class MediaService {
     try {
       const asset = await this.prisma.mediaAsset.update({
         where: { id: pending.id, status: MediaStatus.PENDING },
-        data: { status: MediaStatus.UPLOADED },
-        select: uploadedMediaSelect,
+        data: { status: MediaStatus.READY },
+        select: readyMediaSelect,
       });
       // BigInt cannot be serialized directly as JSON.
-      return { ...asset, sizeBytes: asset.sizeBytes.toString() };
+      return {
+        ...asset,
+        sizeBytes: asset.sizeBytes.toString(),
+        originalSizeBytes: asset.originalSizeBytes?.toString() ?? null,
+      };
     } catch {
       // The DB may have committed before losing the connection. Do not delete bytes.
       this.logger.warn(

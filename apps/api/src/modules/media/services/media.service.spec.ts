@@ -6,121 +6,175 @@ import {
 import sharp from 'sharp';
 import { MediaStatus } from '@prisma/client';
 import type { PrismaService } from '../../../database/prisma.service';
-import type { StorageProvider } from '../storage/storage-provider.interface';
+import type {
+  StorageProvider,
+  StorageUploadInput,
+} from '../storage/storage-provider.interface';
 import { MediaService } from './media.service';
+import { ImageOptimizationService } from './image-optimization.service';
 
-let buffer: Buffer;
-let image: Express.Multer.File;
+let original: Buffer;
+let file: Express.Multer.File;
 
 beforeAll(async () => {
-  buffer = await sharp({
+  original = await sharp({
     create: { width: 16, height: 12, channels: 3, background: '#ffccaa' },
   })
     .png()
     .toBuffer();
-  image = {
-    buffer,
-    size: buffer.length,
+  file = {
+    buffer: original,
+    size: original.length,
     mimetype: 'image/png',
-    originalname: 'pic.png',
+    originalname: 'photo.png',
   } as Express.Multer.File;
 });
 
-describe('MediaService staged upload', () => {
+describe('MediaService optimized upload', () => {
   let calls: string[];
   let failAt: string | undefined;
-  let createInput: { data: { storageKey: string } } | undefined;
-  let createFailure: Error;
+  let created: Record<string, unknown>;
+  let uploaded: StorageUploadInput | undefined;
   const prisma = {
     mediaAsset: {
-      create: async (input: unknown) => {
+      create: async ({ data }: { data: Record<string, unknown> }) => {
         calls.push('create');
-        createInput = input as { data: { storageKey: string } };
-        if (failAt === 'create') throw createFailure;
+        if (failAt === 'create') throw new Error('DB unavailable');
+        created = data;
         return { id: 'asset-1' };
       },
-      update: async () => {
+      update: async ({
+        where,
+        data,
+      }: {
+        where: Record<string, unknown>;
+        data: Record<string, unknown>;
+      }) => {
         calls.push('finalize');
         if (failAt === 'finalize') throw new Error('unknown commit');
+        expect(where).toEqual({ id: 'asset-1', status: MediaStatus.PENDING });
+        expect(data).toEqual({ status: MediaStatus.READY });
+        // Mock the allow-listed database select.
         return {
           id: 'asset-1',
-          fileName: 'random.png',
-          originalName: 'pic.png',
-          mimeType: 'image/png',
-          sizeBytes: BigInt(buffer.length),
-          type: 'IMAGE',
-          status: MediaStatus.UPLOADED,
-          width: 16,
-          height: 12,
+          fileName: created.fileName,
+          originalName: created.originalName,
+          mimeType: created.mimeType,
+          sizeBytes: created.sizeBytes,
+          originalSizeBytes: created.originalSizeBytes,
+          width: created.width,
+          height: created.height,
+          type: created.type,
+          status: data.status,
           createdAt: new Date(1),
         };
       },
-      updateMany: async () => {
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: Record<string, unknown>;
+        data: Record<string, unknown>;
+      }) => {
         calls.push('failed');
+        expect(where).toEqual({ id: 'asset-1', status: MediaStatus.PENDING });
+        expect(data).toEqual({ status: MediaStatus.FAILED });
         return { count: 1 };
       },
     },
   } as unknown as PrismaService;
   const storage = {
-    upload: async () => {
+    upload: async (input: StorageUploadInput) => {
       calls.push('upload');
+      uploaded = input;
       if (failAt === 'upload') throw new Error('timeout');
     },
     delete: async () => {
       calls.push('delete');
     },
   } as unknown as StorageProvider;
-  const service = new MediaService(prisma, storage);
+  const service = new MediaService(
+    prisma,
+    storage,
+    new ImageOptimizationService(),
+  );
 
   beforeEach(() => {
     calls = [];
     failAt = undefined;
-    createInput = undefined;
-    createFailure = new Error('DB unavailable');
+    created = {};
+    uploaded = undefined;
   });
 
-  it('persists key before PUT and finalizes after PUT, serializes BigInt', async () => {
-    const value = await service.uploadImage('user-1', image);
+  it('persists the optimized metadata and uploads ONLY WebP privately before READY', async () => {
+    const result = await service.uploadImage('user-1', file);
     expect(calls).toEqual(['create', 'upload', 'finalize']);
-    expect(createInput?.data).toMatchObject({
+    expect(created).toMatchObject({
       userId: 'user-1',
       status: 'PENDING',
       bucket: 'PRIVATE',
       publicUrl: null,
+      mimeType: 'image/webp',
+      originalName: 'photo.png',
+      width: 16,
+      height: 12,
+      originalSizeBytes: BigInt(original.length),
+    });
+    expect(created.storageKey).toMatch(
+      /^users\/user-1\/images\/[0-9a-f-]{36}\.webp$/,
+    );
+    expect(uploaded).toMatchObject({
+      bucket: 'private',
+      key: created.storageKey,
+      contentType: 'image/webp',
+    });
+    if (!uploaded) throw new Error('Expected upload');
+    expect(uploaded.body.equals(original)).toBe(false);
+    expect(await sharp(uploaded.body).metadata()).toMatchObject({
+      format: 'webp',
       width: 16,
       height: 12,
     });
-    expect(createInput?.data.storageKey).toMatch(/^users\/user-1\/images\//);
-    expect(value.status).toBe('UPLOADED');
-    expect(value).toMatchObject({ width: 16, height: 12 });
-    expect(value.sizeBytes).toBe(String(buffer.length));
-    expect(value).not.toHaveProperty('storageKey');
-    expect(value).not.toHaveProperty('publicUrl');
-    expect(() => JSON.stringify(value)).not.toThrow();
+    expect(created.sizeBytes).toBe(BigInt(uploaded.body.length));
+    expect(result).toMatchObject({
+      status: 'READY',
+      mimeType: 'image/webp',
+      originalSizeBytes: String(original.length),
+      sizeBytes: String(uploaded.body.length),
+      width: 16,
+      height: 12,
+    });
+    expect(result).not.toHaveProperty('storageKey');
+    expect(result).not.toHaveProperty('publicUrl');
+    expect(() => JSON.stringify(result)).not.toThrow();
   });
-  it('does not touch storage if database create fails', async () => {
+
+  it('never uploads when pending DB creation fails', async () => {
     failAt = 'create';
-    await expect(service.uploadImage('user-1', image)).rejects.toBe(
-      createFailure,
+    await expect(service.uploadImage('user-1', file)).rejects.toThrow(
+      'DB unavailable',
     );
     expect(calls).toEqual(['create']);
   });
-  it('keeps a durable failed record on ambiguous upload error', async () => {
+
+  it('marks uncertain storage failures FAILED without blind deletion', async () => {
     failAt = 'upload';
-    await expect(service.uploadImage('user-1', image)).rejects.toBeInstanceOf(
+    await expect(service.uploadImage('user-1', file)).rejects.toBeInstanceOf(
       ServiceUnavailableException,
     );
     expect(calls).toEqual(['create', 'upload', 'failed']);
   });
-  it('does not delete bytes on ambiguous finalize failure', async () => {
+
+  it('retains durable record and bytes if final update is uncertain', async () => {
     failAt = 'finalize';
-    await expect(service.uploadImage('user-1', image)).rejects.toBeInstanceOf(
+    await expect(service.uploadImage('user-1', file)).rejects.toBeInstanceOf(
       ServiceUnavailableException,
     );
     expect(calls).toEqual(['create', 'upload', 'finalize']);
   });
-  it('rejects invalid requests before database or storage', async () => {
-    await expect(service.uploadImage('', image)).rejects.toBeInstanceOf(
+
+  it('rejects unauthorized and invalid images before database or storage', async () => {
+    await expect(service.uploadImage('', file)).rejects.toBeInstanceOf(
       UnauthorizedException,
     );
     await expect(
@@ -128,8 +182,8 @@ describe('MediaService staged upload', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
     await expect(
       service.uploadImage('user-1', {
-        ...image,
-        buffer: buffer.subarray(0, 8),
+        ...file,
+        buffer: original.subarray(0, 8),
         size: 8,
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
