@@ -1,0 +1,2 @@
+﻿Repository: https://github.com/TailAdmin/free-nextjs-admin-dashboard
+Commit: 8075866c23d1841508ea0eb57cc861781a2fe28d
