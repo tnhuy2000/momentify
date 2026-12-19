@@ -10,10 +10,8 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma.service';
 import { STORAGE_PROVIDER } from '../storage/storage.constants';
 import type { StorageProvider } from '../storage/storage-provider.interface';
-import {
-  makeImageStorageKey,
-  validateUpload,
-} from '../utils/media-upload.util';
+import { makeImageStorageKey } from '../utils/media-upload.util';
+import { validateImage } from '../utils/media-image-validation.util';
 
 const uploadedMediaSelect = {
   id: true,
@@ -40,7 +38,7 @@ export class MediaService {
   async uploadImage(userId: string, file: Express.Multer.File | undefined) {
     if (typeof userId !== 'string' || !userId.trim())
       throw new UnauthorizedException();
-    const image = validateUpload(file);
+    const image = await validateImage(file);
     const { fileName, storageKey } = makeImageStorageKey(
       userId,
       image.mimeType,
@@ -55,6 +53,8 @@ export class MediaService {
         storageKey,
         publicUrl: null,
         mimeType: image.mimeType,
+        width: image.width,
+        height: image.height,
         sizeBytes: BigInt(image.body.length),
         originalSizeBytes: BigInt(image.body.length),
         bucket: MediaBucket.PRIVATE,

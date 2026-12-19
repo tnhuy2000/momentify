@@ -3,18 +3,28 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
+import sharp from 'sharp';
 import { MediaStatus } from '@prisma/client';
 import type { PrismaService } from '../../../database/prisma.service';
 import type { StorageProvider } from '../storage/storage-provider.interface';
 import { MediaService } from './media.service';
 
-const buffer = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-const image = {
-  buffer,
-  size: buffer.length,
-  mimetype: 'image/png',
-  originalname: 'pic.png',
-} as Express.Multer.File;
+let buffer: Buffer;
+let image: Express.Multer.File;
+
+beforeAll(async () => {
+  buffer = await sharp({
+    create: { width: 16, height: 12, channels: 3, background: '#ffccaa' },
+  })
+    .png()
+    .toBuffer();
+  image = {
+    buffer,
+    size: buffer.length,
+    mimetype: 'image/png',
+    originalname: 'pic.png',
+  } as Express.Multer.File;
+});
 
 describe('MediaService staged upload', () => {
   let calls: string[];
@@ -40,8 +50,8 @@ describe('MediaService staged upload', () => {
           sizeBytes: BigInt(buffer.length),
           type: 'IMAGE',
           status: MediaStatus.UPLOADED,
-          width: null,
-          height: null,
+          width: 16,
+          height: 12,
           createdAt: new Date(1),
         };
       },
@@ -77,10 +87,13 @@ describe('MediaService staged upload', () => {
       status: 'PENDING',
       bucket: 'PRIVATE',
       publicUrl: null,
+      width: 16,
+      height: 12,
     });
     expect(createInput?.data.storageKey).toMatch(/^users\/user-1\/images\//);
     expect(value.status).toBe('UPLOADED');
-    expect(value.sizeBytes).toBe('8');
+    expect(value).toMatchObject({ width: 16, height: 12 });
+    expect(value.sizeBytes).toBe(String(buffer.length));
     expect(value).not.toHaveProperty('storageKey');
     expect(value).not.toHaveProperty('publicUrl');
     expect(() => JSON.stringify(value)).not.toThrow();
@@ -112,6 +125,13 @@ describe('MediaService staged upload', () => {
     );
     await expect(
       service.uploadImage('user-1', undefined),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.uploadImage('user-1', {
+        ...image,
+        buffer: buffer.subarray(0, 8),
+        size: 8,
+      }),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(calls).toEqual([]);
   });
