@@ -1,0 +1,5 @@
+// Add to existing MediaAsset model, keep all other fields.
+archivedAt DateTime?
+
+// Add alongside existing indexes:
+@@index([userId, archivedAt, createdAt])

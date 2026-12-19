@@ -12,16 +12,30 @@ import { MediaUploadLimitInterceptor } from './interceptors/media-upload-limit.i
 
 import { ImageOptimizationService } from './services/image-optimization.service';
 
+import { MediaManagementController } from './controllers/media-management.controller';
+
+import { AdminMediaController } from './controllers/admin-media.controller';
+
+import { MediaManagementService } from './services/media-management.service';
+
+import { MediaReferenceService } from './services/media-reference.service';
+
 @Module({
   imports: [StorageModule],
 
-  controllers: [MediaController],
+  controllers: [
+    MediaController,
+    MediaManagementController,
+    AdminMediaController,
+  ],
 
   providers: [
     MediaService,
     MediaUploadDevGuard,
     MediaUploadLimitInterceptor,
     ImageOptimizationService,
+    MediaManagementService,
+    MediaReferenceService,
   ],
 
   exports: [StorageModule],
